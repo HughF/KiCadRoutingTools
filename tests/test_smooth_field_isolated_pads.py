@@ -7,8 +7,8 @@ footprint's pads. A SO-DIMM socket's contacts are fine pitch, but its two latch
 pads sit ~19 mm from them, so the box covered the whole area under the module:
 open board where the module's signals run. A monotone one-cell staircase has
 the same length as its clean elbow, so the tie is the only way the smoother can
-remove it, and every such staircase there was kept as routed (topside board,
-/FAULT_N: a 70-leg staircase 12 mm from the nearest contact).
+remove it, and every such staircase there was kept as routed (one track: a
+70-leg staircase 12 mm from the nearest contact).
 
 `fine_pitch_field_bounds` drops pads whose nearest pad is more than 4x the
 footprint's median nearest-neighbour spacing away (and more than 1 mm). The box
