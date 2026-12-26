@@ -278,11 +278,11 @@ check('8. ...and its checks ask the grid: walls_elsewhere, freed',
       'grid=' not in els and 'freed = ok_ and not rb._caged_on(' in src_lw
       and all('grid=' not in ln for ln in src_lw.splitlines() if 'freed = ok_ and not rb._caged_on(' in ln))
 src_wo = inspect.getsource(ge.walled_on)
-check('8. the ends model\'s walled_on selects on the raster', src_wo.count('grid=False') == 2,
+check('8. the ends\' walled_on selects on the raster', src_wo.count('grid=False') == 2,
       src_wo.count('grid=False'))
 src_fw = inspect.getsource(ge.field_walls)
 check('8. ...the field\'s lessons\' own test asks the grid',
-      'drop=gone):' in src_fw and 'grid=False' not in src_fw)
+      'drop=gone, far=far):' in src_fw and 'grid=False' not in src_fw)
 src_rb = inspect.getsource(rb)
 wf = src_rb[src_rb.index('    def ways_for('):src_rb.index('    def boxed_ways(')]
 check('8. the router step\'s ways_for hands a wall of the grid\'s alone on, before a way is sought',
