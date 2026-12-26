@@ -14,7 +14,8 @@ model of the step's events.
    coupled solve under the routing stage, and the gauges' fractions -- the group's stages ended of those that will
    run, its buses finished of the routing stage's;
 4. a bus whose process died (no end event) is FAILED with its log; the step's end closes what is still open;
-5. describe() says something for every kind the step writes;
+5. describe() says something for every kind the step writes; the step's own router, run where the lanes left a net open,
+   is a stage of the group: its row running, then what it joined, and one more in the gauge;
 6. the python probe's verdict: a python lacking only OR-Tools is offered the install -- KiCad's own (pcbnew importable)
    too, since the step keeps pcbnew out of its processes --, one with a second problem is not, and a probe that stopped
    before its verdict line says so.
@@ -24,7 +25,10 @@ model of the step's events.
    the step will not run, the buses not taken (at most four, then how many more), and nothing for no record;
 8. a long solve's progress events: the running row of the group's ends shows the best, the bound and the gap (a solve with no
    plan yet says so), its details are not filled with them, the status line reads them, and its end
-   event replaces the text.
+   event replaces the text;
+9. what the step and its tools say they are at (`said`): one that names no group is the group's at work, shown on its
+   running row; after the last group, the step's own; the bar's fraction never falls over a whole run and stands at its
+   end only once the step has ended.
 """
 import os
 import sys
@@ -81,7 +85,7 @@ def group_events():
         ev(90, 'lay', 'start', group='U1', bus=a, round=1),
         ev(95, 'lay', 'end', group='U1', bus=a, round=1, laid=True, lanes='22/22', open=0, drc=0, vias=30,
            copper_mm=400),
-        ev(96, 'bus', 'graded', group='U1', bus=a, vias=30, copper_mm=401, connected=True, drc=0, walled=0),
+        ev(96, 'bus', 'graded', group='U1', bus=a, vias=30, copper_mm=401, connected=True, drc=0),
         ev(96, 'bus', 'end', group='U1', bus=a, exit=0, routed=22, refused=0, secs=53),
         ev(97, 'bus', 'exit', group='U1', bus=a, exit=0, secs=55, log='/w/neg/U2/bus.log'),
         ev(98, 'bus', 'exit', group='U1', bus=b, exit=-9, secs=56, log='/w/neg/J4+J5/bus.log'),
@@ -163,8 +167,8 @@ def main():
                                                         for d in route['details']), route['details'])
     ok('the routing stage: 2 of 2 buses finished', route['result'] == '2 of 2 buses finished', route['result'])
     a = m.rows[('b', 'U1:U2')]
-    ok('bus U1:U2 done, its result lanes, vias, copper, open, DRC, walled',
-       a['state'] == 'done' and a['result'] == 'lanes 22/22; vias 30, copper 401 mm, open 0, DRC 0, walled 0',
+    ok('bus U1:U2 done, its result lanes, vias, copper, open, DRC',
+       a['state'] == 'done' and a['result'] == 'lanes 22/22; vias 30, copper 401 mm, open 0, DRC 0',
        (a['state'], a['result']))
     ast_ = [r for r in flat if r['parent'] == a['key']]
     ok("its stages: capture, fanout, solve, coupled, loop, lay",
@@ -198,6 +202,21 @@ def main():
     for e in group_events():
         d = bp.describe(e)
         ok(f"{e['stage']} {e['kind']}: {d[:70]}", bool(d) and d != f"{e['stage']} {e['kind']}")
+
+    last = [ev(100, 'router', 'start', group='U1', parts=['U2'], nets=2),
+            ev(108, 'router', 'round', group='U1', round=1, open=1, bus_open=0, drc=0, walled=0, relaid=False),
+            ev(120, 'router', 'end', group='U1', open=0, nets=2, kept=2, rounds=2, secs=20)]
+    for e in last:
+        d = bp.describe(e)
+        ok(f"{e['stage']} {e['kind']}: {d[:70]}", bool(d) and d != f"{e['stage']} {e['kind']}")
+    rt = bp.RunModel()
+    rt.feed_all(group_events()[:-2] + last[:2])
+    row = next(r for r in rt.flat() if r.get('stage') == 'router')
+    ok('its row runs, one more stage to count', row['state'] == 'running' and rt.fractions()['stages'] == (5, 6)
+       and any('1 still open' in d for d in row['details']), (row['state'], rt.fractions(), row['details']))
+    rt.feed_all(last[2:] + group_events()[-2:])
+    ok('...and ends with what it joined', row['state'] == 'done' and 'all joined' in row['result']
+       and rt.fractions()['stages'] == (6, 6), (row['state'], row['result'], rt.fractions()))
 
     print('6. the python probe\'s verdict')
     v = bp.probe_verdict(3, 'python 3.9.13\nPCBNEW_IMPORTABLE\nPROBLEM: route_bus.py does not parse\n'
@@ -280,6 +299,34 @@ def main():
        row['result'] == 'order 2: looking for places, 12 of 230 still to go, 0:45', row['result'])
     m.feed_all(evs[upto + 1:])
     ok('the ends\' end replaces it', 'best 3073.5' not in (row['result'] or ''), row['result'])
+
+    print('9. what the step says it is at, and how far')
+    m, fr = bp.RunModel(), []
+    evs = group_events()
+    for e in evs:
+        for more in (0, 20):
+            m.feed(dict(e, t=e['t'] + more) if not more else
+                   dict(ev(0, 'work', 'progress', said='tied (3/9)'), t=e['t'] + 0.001, group=None, bus=None))
+            fr.append(m.fraction())
+            at = [r for r in m.flat() if r['result'] == 'tied (3/9)']
+            if more and e['stage'] == 'ends' and e['kind'] == 'start':
+                ok('a word of no group: on the running row of the group at work', [r.get('stage') for r in at] == ['ends'], at)
+                ok('...and in its name on the status line', 'U1: tied (3/9)' in m.status_line(e['t']), m.status_line(e['t']))
+    ok('no row keeps such a word once its next stage or its end has come', not [r['label'] for r in m.flat() if r['result'] == 'tied (3/9)'],
+       [(r['label'], r['result']) for r in m.flat()])
+    ended = next(i for i, e in enumerate(evs) if e['stage'] == 'step' and e['kind'] == 'end')
+    ok('the fraction never falls', all(b >= a for a, b in zip(fr, fr[1:])), [round(f, 3) for f in fr])
+    ok('...and is whole only once the step has ended', max(fr[:2 * ended]) < 1.0 and fr[2 * ended] == 1.0,
+       (max(fr[:2 * ended]), fr[2 * ended:]))
+
+    m = bp.RunModel()
+    m.feed_all(evs[:-1])
+    g = m.rows[('g', 'U1')]
+    was = g['result']
+    m.feed(ev(200, 'router', 'start', group='U1', parts=['J1'], nets=3))
+    m.feed(dict(ev(0, 'work', 'progress', said='a net (1/3)'), t=1201.0, group=None, bus=None))
+    ok('the router\'s stage after the group\'s end shows its words, and the group what it was handed on with',
+       [r['result'] for r in m.flat() if r.get('stage') == 'router'] == ['a net (1/3)'] and g['result'] == was != '', (was, g['result']))
 
     print('\nFAILED: ' + ', '.join(failures) if failures else '\nALL OK')
     return 1 if failures else 0

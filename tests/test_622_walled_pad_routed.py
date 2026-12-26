@@ -9,9 +9,9 @@ lane -- a rung down the ladder. Its net is one route.py joins on the group's boa
 net the lay left open is.
 
 1. walled_nets: the nets of the pads walled in, a net once with every pad of it, its parts every part it has a pad on;
-   a load cut off its supply island is not asked (the ties'); None where a pad is a supply net's (its pour's or its
-   wide track's to join), a pair's leg (the pair step's) or one the field walled in before any lane (the field's own
-   question), and nothing where nothing is walled in;
+   a load cut off its supply island is not asked (the ties'); None where a pad is a ground's or a poured net's (its
+   pour's to join) -- a supply's with no pour is the router's, however it is known for one --, a pair's leg (the pair step's), but where a bus of the group has laid that leg and only
+   the pad hangs, or one the field walled in before any lane (the field's own question), and nothing where nothing is walled in;
 2. router_first: a lay with a pad walled in and no net open is the router's; with a leftover open too, both nets; with
    a violation, a net open that is not the router's, or a pad walled in on a supply net, none of it is;
 3. cheap_first: a load cut and a pad walled in: the loads tied first, then the pad's net; cuts_first names the loads
@@ -19,11 +19,18 @@ net the lay left open is.
 4. the group's lay with a pad walled in alone: the router asked of its net, the group not laid again, no rung;
    ...left walled in: the escalation;
 5. _router_step for such a net: route.py's board holds the legs of the board's pairs (none is taken up and laid by
-   itself), and the board it leaves holds them no more, a net protected before still as it was; for a leftover alone
-   nothing is held;
+   itself), and the board it leaves holds them no more, a net protected before still as it was; so for a leftover;
 6. ...the group not laid again: a net open after a round and not joined by itself on the lay ends the rounds, no lay
-   asked for; with a pair among its nets, both legs, the first round is the only one (a rung lays the two coupled),
-   with one leg alone they go on.
+   asked for; with a pair among its nets, both legs, a round that leaves one of them open is the last (a rung lays the
+   two coupled), with one leg alone they go on;
+7. ...A PAIR'S ROUND THAT JOINED BOTH LEGS, BROKE NO RULE AND SHUT A PAD IN is not the last (rounds_go_on): the pad's
+   way is kept on the board the next round is routed on, that round leaves the board clean and stands -- and where it
+   took a pad's last place for a via, one round more holds that place, as for any net. Beside a violation, or a net its
+   routes left no way, the first round is the only one; a second that leaves a leg open is the last, and the first
+   stands; a round clean at once is the only one;
+8. ...A PAIR WITH BOTH LEGS AMONG ITS NETS is asked of the pair router first, the pads' and the leftovers' nets of route.py after it: laid
+   coupled it is none of route.py's; the pair router with no way for it (as in 6 and 7), at either of its sizes, its legs are, as before; one leg
+   alone is never asked of it.
 """
 import contextlib
 import io
@@ -32,6 +39,8 @@ import os
 import shutil
 import sys
 import tempfile
+import traceback
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
@@ -96,11 +105,11 @@ if len(PCB.footprints) != len(PARTS) or not all(PCB.nets[i].pads for i in range(
     raise SystemExit('BROKEN TEST: the board does not parse as it was written')
 
 
-def group_sj(open_=(), walled=(), cut=(), drc=0, field=()):
-    """a group's summary: the bus U1 -> U2 of B0 and B1, the nets `open_` open, the pads `walled` walled in (`field`:
+def group_sj(open_=(), walled=(), cut=(), drc=0, field=(), more=()):
+    """a group's summary: the bus U1 -> U2 of B0 and B1 (and `more`), the nets `open_` open, the pads `walled` walled in (`field`:
     those the field walled in already) and the loads `cut` ('REF.PAD (net)') cut off their island"""
     p_ = os.path.join(tmp, 'bus.summary.json')
-    bus = ('B0', 'B1')
+    bus = ('B0', 'B1', *more)
     json.dump({'routed': [n for n in bus if n not in open_], 'refused': {n: 'open' for n in bus if n in open_}},
               open(p_, 'w'))
     w = {'walled': list(walled) + [c.split(' ', 1)[0] for c in cut], 'by_field': list(field)}
@@ -128,8 +137,22 @@ try:
           named(got) == [('TWO', 'U1', 'J1')] and got[0]['walled'] == ['U1.4', 'U1.5'], got)
     got = rb.walled_nets(PCB, group_sj(walled=['U1.3'], cut=['J1.3 (GND)']), 'U1')
     check('1. a load cut off its island beside it: not asked', named(got) == [('SIG', 'U1', 'J1+R1')], got)
-    check('1. a pad of a supply net: None', rb.walled_nets(PCB, group_sj(walled=['U1.3', 'U1.6']), 'U1') is None)
-    check('1. a pair\'s leg: None', rb.walled_nets(PCB, group_sj(walled=['U1.7']), 'U1') is None)
+    check('1. a pad of a ground: None', rb.walled_nets(PCB, group_sj(walled=['U1.3', 'U1.6']), 'U1') is None)
+    import list_nets
+    was_ = list_nets.power_net_evidence
+    list_nets.power_net_evidence = lambda pcb_, zones=None: {n_.net_id: 'capacitors to ground' for n_ in pcb_.nets.values() if n_.name in ('TWO', 'GND')}
+    try:
+        check('1. a pad of a supply no pour serves: the router\'s, whatever tells that it is one', named(rb.walled_nets(PCB, group_sj(walled=['U1.4']), 'U1')) == [('TWO', 'U1', 'J1')])
+        zones_ = PCB.zones
+        PCB.zones = [types.SimpleNamespace(net_id=NETS.index('TWO'), net_name='TWO', layer='B.Cu', polygon=[(0, 0), (9, 0), (9, 9)], in_footprint=False, is_teardrop=False)]
+        check('1. ...poured: None', rb.walled_nets(PCB, group_sj(walled=['U1.4']), 'U1') is None)
+        PCB.zones = zones_
+    finally:
+        list_nets.power_net_evidence = was_
+    leg = next(p_.net_name for p_ in PCB.footprints['U1'].pads if p_.pad_number == '7')
+    check('1. a pair\'s leg of no bus of the group: None', rb.walled_nets(PCB, group_sj(walled=['U1.7']), 'U1') is None)
+    check('1. ...one a bus of the group has laid: the router\'s, the pad alone is left', [r['names'] for r in rb.walled_nets(PCB, group_sj(walled=['U1.7'], more=[leg]), 'U1') or ()] == [[leg]], leg)
+    check('1. ...left open by it: None', rb.walled_nets(PCB, group_sj(walled=['U1.7'], more=[leg], open_=[leg]), 'U1') is None)
     check('1. a pad the field walled in before any lane: None',
           rb.walled_nets(PCB, group_sj(walled=['U1.3'], field=['U1.3']), 'U1') is None)
     check('1. nothing walled in: nothing', rb.walled_nets(PCB, group_sj(), 'U1') == [])
@@ -192,9 +215,15 @@ try:
     check('4. ...left walled in: the escalation', got[:2] == [('router', False, ['SIG']), ('escalation',)], got)
 
     # ---- 5., 6. _router_step: the pairs' legs held, and the rounds' end
-    def step(router, joins, protect=None):
+    pair_runs = []
+
+    def step(router, joins, protect=None, shuts=None, drc=0, boxed=(), then=None, takes=(), coupled=False):
         """_router_step on a copy of BOARD, route.py stood in: a run lays a track of each net it is asked that `joins`
-        names. -> (its record, [(the nets a run was asked, those its board held)], the nets the last board holds)"""
+        names (`then`: on a board with a way kept on it). `shuts`: the pad those tracks shut in, but where a way of its
+        net is kept on the board the run was given; `drc` violations and the nets `boxed` with no way on its board;
+        `takes`: the pads whose last place for a via each round's tracks took, round by round; `coupled`: the pair router lays
+        the pair it is asked for, else it has no way for it (what it is asked: `pair_runs`).
+        -> (its record, [(the nets a run was asked, those its board held)], the nets the last board holds)"""
         d = tempfile.mkdtemp(dir=tmp)
         lay_b = os.path.join(d, 'g.kicad_pcb')
         with contextlib.redirect_stdout(io.StringIO()):
@@ -203,14 +232,26 @@ try:
         if protect:
             persist_protected_nets(pro_path_for_board(lay_b), protect, verbose=False)
         runs = []
+        pair_runs.clear()
 
         def run(argv, env, log_path=None, **_k):
+            if os.path.basename(argv[0]) == 'route_diff.py':
+                nets_ = argv[argv.index('--nets') + 1:argv.index('--track-width')]
+                pair_runs.append((sorted(nets_), argv[argv.index('--track-width') + 1], argv[argv.index('--diff-pair-gap') + 1]))
+                if coupled:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        copy_board(argv[1], argv[2])
+                    txt = open(argv[2], encoding='utf-8').read().rstrip()
+                    open(argv[2], 'w', encoding='utf-8').write(txt[:-1] + ''.join(seg(n, 30 + NETS.index(n)) for n in nets_) + ')\n')
+                    json.dump({'routed_diff_pairs': ['DP'], 'failed_diff_pairs': []}, open(argv[argv.index('--json-out') + 1], 'w'))
+                return 0, None
             nets_ = argv[argv.index('--nets') + 1:argv.index('--no-bga-zones')]
             runs.append((sorted(nets_), dict(read_protected_nets(pro_path_for_board(argv[1])))))
             with contextlib.redirect_stdout(io.StringIO()):
                 copy_board(argv[1], argv[2])
             txt = open(argv[2], encoding='utf-8').read().rstrip()
-            txt = txt[:-1] + ''.join(seg(n, 30 + NETS.index(n)) for n in nets_ if n in joins) + ')\n'
+            lays = then if then is not None and kept_way(runs[-1]) else joins
+            txt = txt[:-1] + ''.join(seg(n, 30 + NETS.index(n)) for n in nets_ if n in lays) + ')\n'
             open(argv[2], 'w', encoding='utf-8').write(txt)
             return 0, None
 
@@ -219,20 +260,34 @@ try:
             return sorted({n for _s, _d, ns in buses for n in ns} - have)
 
         def graded(board_, routed_, buses_, work_, log=None, tag='', field=None, router=()):
-            return dict(open=[], drc={'n': 0}, walled={'walled': []}, plane_balls={'off': []},
+            # (the round's own run of route.py, not the pad's net asked by itself after it)
+            last = next((r_ for r_ in reversed(runs) if r_[0] != ['SIG']), runs[-1] if runs else ([], {}))
+            return dict(open=[], drc={'n': drc}, walled={'walled': [shuts] if shuts and not kept_way(last) else []},
+                        plane_balls={'off': []},
                         router=dict(open=laid_open(rb.parse_kicad_pcb_quiet(routed_), router), walled=[], drc=0))
-        saved = (wr.run, rb.open_on, rb.board_grade, rb.plan_boxed_start, rb.pockets_full)
+        saved = (wr.run, rb.open_on, rb.board_grade, rb.plan_boxed_start, rb.pockets_full, rb._caged_on, rb.ball_channel,
+                 rb.places_taken)
+        left_ = list(takes)
+        rb.places_taken = lambda *a, **k: left_.pop(0) if left_ else []
         wr.run, rb.open_on, rb.board_grade = run, laid_open, graded
-        rb.plan_boxed_start = lambda *a, **k: (lambda: None)
+        rb.plan_boxed_start = lambda path_, **k: (lambda: None) if not boxed else \
+            (lambda: set() if os.path.basename(path_) == 'g.kicad_pcb' else set(boxed))
         rb.pockets_full = lambda *a, **k: []
+        # (the pad's way as the cage test finds one: along its layer, across a leg it asks to move)
+        rb._caged_on = lambda *a, **k: True
+        rb.ball_channel = lambda pcb_, pad_, *a, **k: dict(
+            lines=[((pad_.global_x, pad_.global_y), (pad_.global_x, pad_.global_y + 2.0), 'F.Cu')], vias=[],
+            lanes=['DP_P'], short=0.05, end='net')
         said = []
         try:
             got = rb._router_step(lay_b, lay_b, lay_b[:-len('.kicad_pcb')] + '.summary.json', 0,
                                   dict(group_sj(), field=lay_b), [('U1', 'U2')], router, None, True, said.append, {},
                                   lay_again=False)
         finally:
-            wr.run, rb.open_on, rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved
+            (wr.run, rb.open_on, rb.board_grade, rb.plan_boxed_start, rb.pockets_full, rb._caged_on,
+             rb.ball_channel, rb.places_taken) = saved
         return got[4], runs, dict(read_protected_nets(pro_path_for_board(got[0]))), said
+    kept_way = lambda run_: run_[1].get('SIG') == rb.WAY_HOLD       # noqa: E731
     pad = rb.walled_nets(PCB, group_sj(walled=['U1.3']), 'U1')
     rec, runs, held, _said = step(pad, {'SIG'}, protect={'HELD': 'bus', 'DP_N': 'bus'})
     check('5. the net of a pad walled in: route.py\'s board holds both legs of the board\'s pair',
@@ -241,7 +296,8 @@ try:
           held.get('HELD') == 'bus' and held.get('DP_N') == 'bus' and 'DP_P' not in held and held.get('SIG'), held)
     left = [dict(src='U1', dest='U2', group='U1', nets=1, names=['B1'], legs=[])]
     rec, runs, held, _said = step(left, {'B1'})
-    check('5. ...a leftover alone: nothing held', len(runs) == 1 and not runs[0][1], runs)
+    check('5. ...a leftover alone: both legs held as well, and no more after',
+          len(runs) == 1 and {'DP_P', 'DP_N'} <= set(runs[0][1]) and not {'DP_P', 'DP_N'} & set(held), (runs, held))
     row = [dict(src='U1', dest='J1', group='U1', nets=2, names=['DP_P', 'DP_N'], legs=[])]
     rec, runs, held, said = step(row, {'DP_P'})
     check('6. a pair among the nets, one leg left open: the first round alone',
@@ -254,6 +310,46 @@ try:
     check('6. a net open after the round, and by itself on the lay: the rounds end there, the group not laid again',
           [r[0] for r in runs] == [['B1', 'SIG'], ['SIG']] and len(rec['rounds']) == 1 and rec['open'] == ['SIG']
           and not rec['relaid'], ([r[0] for r in runs], rec['open'], said[-4:]))
+
+    # ---- 7. a pair joined whole, a pad shut in by it
+    both, asked = {'DP_P', 'DP_N'}, lambda runs_: [r[0] for r in runs_ if r[0] != ['SIG']]
+    rec, runs, held, said = step(row, both, shuts='R1.1')
+    check('7. a pair\'s round that shuts a pad in, both legs joined, no violation: a round more, the pad\'s way kept',
+          asked(runs) == [['DP_N', 'DP_P']] * 2 and not kept_way(runs[0]) and kept_way(runs[-1]),
+          (runs, said[-6:]))
+    check('7. ...it leaves the board clean and stands, both legs joined, the pad\'s way taken up',
+          rec['kept'] == 2 and rec['open'] == [] and rec['rounds'][-1]['walled'] == 0 and held.get('SIG') != rb.WAY_HOLD,
+          (rec['kept'], rec['open'], rec['rounds'][-1], held))
+    rec, runs, held, said = step(row, both, shuts='R1.1', takes=[[], ['J1.2'], []])
+    check('7. ...it took a pad\'s last place for a via: a third round, both ways held, stands',
+          len(rec['rounds']) == 3 and rec['kept'] == 3 and kept_way(runs[-1]) and runs[-1][1].get('TWO') == rb.WAY_HOLD,
+          (rec['kept'], [r_['places'] for r_ in rec['rounds']], runs[-1], said[-4:]))
+    rec, runs, held, said = step(row, both)
+    check('7. ...a pair\'s round clean at once: the only one', len(rec['rounds']) == 1 and rec['kept'] == 1, asked(runs))
+    rec, runs, held, said = step(row, both, shuts='R1.1', drc=1)
+    check('7. ...beside a violation: the first round alone', len(rec['rounds']) == 1, asked(runs))
+    rec, runs, held, said = step(row, both, shuts='R1.1', boxed=['TWO'])
+    check('7. ...beside a net its routes left no way: the first round alone', len(rec['rounds']) == 1, asked(runs))
+    rec, runs, held, said = step(row, both, shuts='R1.1', then={'DP_P'})
+    check('7. ...a second round that leaves a leg open: the last, and the first stands',
+          len(rec['rounds']) == 2 and rec['kept'] == 1 and rec['rounds'][1]['open'] == ['DP_N'],
+          (rec['kept'], [r_['open'] for r_ in rec['rounds']]))
+
+    # ---- 8. a pair asked of the pair router first
+    asked_pair = [p_[0] for p_ in pair_runs]
+    check('8. the pair router asked for the pair first, at two sizes, and its legs of route.py where it has no way', asked_pair[:2] == [['DP_N', 'DP_P']] * 2
+          and len({p_[1:] for p_ in pair_runs}) == 2 and ['DP_N', 'DP_P'] in asked(runs), (pair_runs, asked(runs)))
+    rec, runs, held, said = step(row, set(), coupled=True)
+    check('8. ...laid coupled: once, and route.py asked for nothing', len(pair_runs) == 1 and runs == [] and rec['open'] == [] and len(rec['rounds']) == 1,
+          (pair_runs, runs, rec['open']))
+    check('8. ...both legs protected, and said', {'DP_P', 'DP_N'} <= set(held) and any('laid coupled by the pair router' in s_ for s_ in said), (held, said))
+    rec, runs, held, said = step(row + left, {'B1'}, coupled=True)
+    check('8. ...with a leftover beside it: route.py asked for that alone, the pair on its board', asked(runs) == [['B1']] and rec['open'] == [], (runs, rec['open']))
+    rec, runs, held, said = step([dict(row[0], nets=1, names=['DP_N'])], {'DP_N'}, coupled=True)
+    check('8. ...one leg alone: never asked of the pair router', pair_runs == [] and asked(runs) == [['DP_N']], (pair_runs, runs))
+except Exception:       # (the exit below would hide it, and the checks made so far read as all of them)
+    traceback.print_exc()
+    check('BROKEN TEST: it ended before its last check', False)
 finally:
     rb.is_array = real_arr
     shutil.rmtree(tmp, ignore_errors=True)

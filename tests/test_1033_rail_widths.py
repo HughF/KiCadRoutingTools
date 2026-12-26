@@ -10,12 +10,16 @@ before it was drawn at the run's track, with room for the whole width beside it,
 1. a thin track with room is drawn at the net's width, whole; a net not asked stays as it is;
 2. ONE tight spot is a neck and no more: wide, narrow, wide, no piece shorter than the width asked for, and the widened
    copper clean under check_drc. CONTROL: the whole track at the width breaks the clearance there;
-3. what a wide track keeps its distance from: another net's track, pad, via, class clearance, a hole, the board's edge.
-   CONTROL: moved away, the same track is wide;
+3. what a wide track keeps its distance from: another net's track, pad, via, class clearance, a via's hole (at the rule the
+   board ships with, `via_hole`; inside a routing step its ring and the clearance are that rule), the board's edge.
+   CONTROL: moved away, the same track is wide. AND A NEIGHBOUR AT EXACTLY THE CLEARANCE leaves the whole width: asked for a
+   hair more, a track beside one on its own grid was drawn a rung narrower;
 4. another net's pour is not parted: a rail on the pour's own layer beside the last channel to a via of that pour is
    drawn as wide as the channel allows. CONTROL: beside a wider one, the width. Nor is the channel left a thread that
    KiCad just pours: it keeps a spare over the pour's least width. CONTROL: with no spare asked, the width. Nor, where
    the pour goes round, is it left a web under the board's least connection width. CONTROL: on a board that asks for none;
+   and what gets past that guard goes back at the end, asked of the fill model a board is graded on: the rail that parts
+   the pour, and no other. CONTROL: without that question the net is open;
 5. of two rails side by side the second takes the room the first has left. CONTROL: both at the width break it;
 6. a wide island no longer than twice the search's taper is not drawn; a longer one is, and so is a short track that is
    wide from its pad to its via;
@@ -30,7 +34,10 @@ before it was drawn at the run's track, with room for the whole width beside it,
 12. two free ends of the net a hair apart are not made to touch by width. CONTROL: farther apart, both are wide;
 13. nor is a track made to graze copper of its own net beside it. CONTROLS: a hair clear of it, and well into it;
 14. a pad whose solder-mask opening reaches farther than the clearance: no track is widened into it. CONTROLS: a pad with
-    no margin, a pad of the net's own, a pad without an opening on that side.
+    no margin, a pad of the net's own, a pad without an opening on that side;
+15. the bit of a track that lies in its pad from end to end goes where the wide track ends well inside the pad without it,
+    and stays where that would end on the pad's rim: the board that ships has nothing loose either way, on both fronts.
+    CONTROL: a way round of the net's own, which is no bit in a pad, stays.
 """
 import contextlib
 import copy
@@ -77,7 +84,7 @@ def parsed(b, td, name='b', dru=None):
         return parse_kicad_pcb(path)
 
 
-def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, **cfg):
+def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, via_hole=None, **cfg):
     """(the board after the pass, {net name: [(x0, x1, width)]}, the pairs)"""
     p = pcb or parsed(b, td, dru=dru)
     ids = {n.name: i for i, n in p.nets.items()}
@@ -90,7 +97,7 @@ def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, *
         config.rules = DesignRules.from_project(p, os.path.join(td, 'b.kicad_pcb'))
         config.area_clearance = derive(config.rules, p, config)
     view = copy.copy(p)
-    pairs = rw.widen_rails(view, config, [ids[n] for n in asked], skip=skip, stats=stats)
+    pairs = rw.widen_rails(view, config, [ids[n] for n in asked], skip=skip, stats=stats, via_hole=via_hole)
     out = {}
     for s in view.segments:
         out.setdefault(p.nets[s.net_id].name, []).append(
@@ -149,7 +156,7 @@ for what, lay, cfg in (
         ('a pad', lambda b, d: b.pad('R1', 10, 10 + 0.15 + d, 'OTHER', sx=0.3, sy=0.3), {}),
         ('a via', lambda b, d: b.via(10, 10 + 0.25 + d, 'OTHER', size=0.5, drill=0.3), {}),
         ('a class clearance', lambda b, d: b.seg(10, 10.05 + d + 0.12, 10, 12, 'OTHER', w=THIN), {'cls': 0.22}),
-        ('a hole', lambda b, d: b.via(10, 10.15 + d + 0.07, 'OTHER', size=0.32, drill=0.3), {'hole_clearance': 0.2}),
+        ("a via's hole", lambda b, d: b.via(10, 10.15 + d + 0.07, 'OTHER', size=0.32, drill=0.3), {'hole_clearance': 0.2, 'via_hole': 0.2}),
         ('the board edge', None, {})):
     res = []
     for d in (0.2, 0.6):                            # the room of a track 0.2 wide; far off
@@ -165,6 +172,15 @@ for what, lay, cfg in (
         res.append(widened(b, td, pcb=p, **kw)[1]['RAIL'])
     tight = min(w for *_x, w in res[0])
     ok(tight < WANT and res[1] == [(5.0, 15.0, WANT)], f'3. {what}: {tight:g} beside it; wide once it is away')
+
+b = rail()
+b.via(10, 10.15 + 0.2 + 0.07, 'OTHER', size=0.32, drill=0.3)
+got = widened(b, td, hole_clearance=0.2)[1]['RAIL']
+ok(got == [(5.0, 15.0, WANT)], f"3. ...a via's hole in a routing step, which ships its ring's rule: {got}")
+b = rail()
+b.seg(5, 10 + WANT / 2 + GAP + THIN / 2, 15, 10 + WANT / 2 + GAP + THIN / 2, 'OTHER', w=THIN)
+got = widened(b, td)[1]['RAIL']
+ok(got == [(5.0, 15.0, WANT)], f'3. ...a neighbour at exactly the clearance: {got}')
 
 # ---- 4
 def beside_a_pour(mouth, back=8):
@@ -209,6 +225,24 @@ for least in (0.55, 0.0):                                   # (the mouth: 0.6 mm
     web.append(at(widened(None, td, pcb=p)[1]['RAIL'], 13))
 ok(web[0] < WANT and web[1] == WANT,
    f'4. a web of a pour that goes round: {web[0]:g} where the board asks for 0.55 mm of it, {web[1]:g} where it asks for none')
+
+import pour_guard  # noqa: E402
+from plane_fill_model import CopperView  # noqa: E402
+b = beside_a_pour(10.55)                                    # (0.25 mm of pour in the mouth, 0.15 beside a wide rail)
+b.seg(5, 5, 15, 5, 'RAIL2', w=THIN, layer='In1.Cu')
+b.seg(16, 6, 26, 6, 'RAIL2', w=THIN, layer='In1.Cu')
+seen, stats = [], {}
+squeezed_, pour_guard.PourSplitCheck.squeezed = pour_guard.PourSplitCheck.squeezed, lambda *_a, **_k: None
+back_ = rw._back_for_the_pours
+for ask in (back_, lambda _board, _before, pairs: pairs):
+    rw._back_for_the_pours = ask
+    v, got, pairs = widened(b, td, asked=('RAIL', 'RAIL2'), stats=stats)
+    gnd = next(i for i, n in v.nets.items() if n.name == 'GND')
+    seen.append((at(got['RAIL'], 13), {w for *_x, w in got['RAIL2']}, len(pairs),
+                 pour_guard._open_pads(CopperView(v, v.segments, v.vias), gnd), stats['pour_held']))
+rw._back_for_the_pours, pour_guard.PourSplitCheck.squeezed = back_, squeezed_
+ok(seen == [(THIN, {WANT}, 2, 0, 1), (WANT, {WANT}, 3, 1, 0)],
+   f'4. past the guard: (the rail, the other, tracks drawn, ground pads off, held) {seen[0]}; not asked at the end {seen[1]}')
 
 # ---- 5
 b = rail()
@@ -397,6 +431,57 @@ for net, margin, side in (('OTHER', 0.15, True), ('OTHER', 0.0, True), ('RAIL', 
     got.append(min(w for *_x, w in widened(None, td, pcb=p)[1]['RAIL']))
 ok(2 * 0.10 <= got[0] <= 2 * 0.13 and got[1:] == [WANT] * 3,
    f'14. beside a mask opening 0.13 mm off the centre line {got[0]:g}; without one {got[1:]}')
+
+# ---- 15
+def to_the_middle(name, at, way_round=False):
+    """a rail that enters its pads, 1 mm across, `at` mm off their middle both ways, a bit of it going on to the middle of
+    each: its tracks as the command line and as the dialog ship them, and the board of the first"""
+    b = RoutingBoard()
+    for ref, x in (('J1', 5), ('U1', 15)):
+        b.pad(ref, x, 10, 'RAIL', sx=1.0, sy=1.0)
+    for x0, y0, x1, y1 in ((5, 10, 5 + at, 10 - at), (5 + at, 10 - at, 15 - at, 10 - at), (15 - at, 10 - at, 15, 10)):
+        b.seg(x0, y0, x1, y1, 'RAIL', w=THIN)
+    if way_round:
+        for a, c in zip([(5, 10), (5, 13), (15, 13)], [(5, 13), (15, 13), (15, 10)]):
+            b.seg(*a, *c, 'RAIL', w=THIN)
+    path, out = (os.path.join(td, name + e) for e in ('.kicad_pcb', '_out.kicad_pcb'))
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(b.text())
+    with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.1, 'min_connection': 0.1}}},
+                   'kicad_routing_tools': {'power_widths': {'RAIL': WANT}}}, f)
+    check(PY + [ROUTE, path, out, '--rails-only', '--clearance', str(GAP), '--track-width', str(THIN)], accept=True)
+    with contextlib.redirect_stdout(io.StringIO()):
+        q, live = parse_kicad_pcb(evidence(out)), parse_kicad_pcb(path)
+        _a, _b, _t, rd = rt.batch_route(path, '', ['RAIL'], pcb_data=live, return_results=True, clearance=GAP, track_width=THIN,
+                                        rails_only=True)
+
+    def rail_of(segs, net):
+        return sorted((*sorted(((round(s.start_x, 3), round(s.start_y, 3)), (round(s.end_x, 3), round(s.end_y, 3)))), s.width)
+                      for s in segs if s.net_id == net)
+    net = next(i for i, n in q.nets.items() if n.name == 'RAIL')
+    # (what a dialog makes of the results: the listed tracks off the board as it was, the new ones on it, the widths by uuid)
+    with contextlib.redirect_stdout(io.StringIO()):
+        was = parse_kicad_pcb(path).segments
+    off = {s.uuid for s in rd['segments_to_remove']}
+    left = [s for s in was if s.uuid not in off]
+    for s in left:
+        s.width = rd.get('track_widths', {}).get(s.uuid, s.width)
+    gui = left + [s for r in rd['results'] for s in r['new_segments']]
+    return rail_of(q.segments, net), rail_of(gui, net), out
+
+
+WEIRD = os.path.join(ROOT, 'py_router', 'check_weird.py')
+cli, gui, out = to_the_middle('ends_in', 0.4)
+ok(cli == gui == [((5.4, 9.6), (14.6, 9.6), WANT)], f'15. it ends 0.1 mm inside its pads: the bits go: {cli} {gui}')
+check(PY + [WEIRD, out], accept=True)
+cli, gui, out = to_the_middle('ends_rim', 0.5)
+ok(cli == gui == [((5.0, 10.0), (5.5, 9.5), WANT), ((5.5, 9.5), (14.5, 9.5), WANT), ((14.5, 9.5), (15.0, 10.0), WANT)],
+   f'15. ...it would end at their corners: they stay: {cli} {gui}')
+check(PY + [WEIRD, out], accept=True)
+cli, gui, _out = to_the_middle('ends_round', 0.4, way_round=True)
+ok(cli == gui and ((5.0, 13.0), (15.0, 13.0), WANT) in cli and ((5.4, 9.6), (14.6, 9.6), WANT) in cli,
+   f'15. ...and a way round of its own stays: {cli} {gui}')
 
 td_.cleanup()
 print(f'FAILED: {len(fails)}' if fails else 'PASSED')

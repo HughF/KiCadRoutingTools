@@ -14,7 +14,11 @@ The array in the middle, one connector far to its east, the other close on its w
 7. a pad far off every part gets no track: its lane keeps a way out;
 8. a net between the two connectors, none of the array's (a pair's two as near each other as their class asks): where the two stand so near that their lattices lie over each other, a lane of its own in the same queue,
    drawn whole from pin to pin, clear of all else; a couple of such nets side by side;
-9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again.
+9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again; briefly (in as many
+   placings as there are lanes) alike where that is enough, and where it is not nothing is handed back;
+10. every track of the field, whoever's, runs in one of the eight directions;
+11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
+    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step.
 """
 import contextlib
 import io
@@ -26,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['VECLIB_MAXIMUM_THREADS'] = '1'         # (before a library is loaded: 11 makes copies of this process, lattice_group.may_fork)
 try:
     import ortools  # noqa: F401  (the group's ends import CP-SAT)
 except ImportError as exc:
@@ -39,6 +44,7 @@ from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 from check_connected import check_net_connectivity  # noqa: E402
 from check_drc import run_drc  # noqa: E402
+import eight_ways  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH = 6, 0.8                       # the array: N x N balls
@@ -67,6 +73,13 @@ def check(what, ok, got=None):
     if not ok:
         BAD.append(what)
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def straight(fld):
+    """(whether every track on `fld` runs in one of the eight directions, those that do not)"""
+    off = [(fld.nets[s.net_id].name, s.layer, *(round(v, 3) for v in (s.start_x, s.start_y, s.end_x, s.end_y))) for s in fld.segments if not s.graphic
+           if not eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y), 1e-3)]
+    return bool(fld.segments) and not off, off[:4]
 
 
 def board(BUS=BUS, across={}, X_OF=X_OF):
@@ -166,12 +179,13 @@ with tempfile.TemporaryDirectory() as td:
     # (the search itself, in this process: what each bus's lanes read of the other's part)
     import awx_settings
     import lattice_ends as FL
+    import lattice_group as LG
     import one_sides as SI
     cap = {j: pickle.load(open(os.path.join(caps, f'{j}.ends.pkl'), 'rb')) for j in X_OF}
     e = cap['J1']['env']
     rules = {k: float(v) for k, v in (kv.split('=', 1) for kv in e['AWX_RULES'].split()) if k != 'pairs'}
     kept, one_queue = [], SI.search_group
-    SI.search_group = lambda xs, told=None: (kept.append((xs, [set(x.pull) for x in xs])), one_queue(xs, told))[1]
+    SI.search_group = lambda xs, *more: (kept.append((xs, [set(x.pull) for x in xs])), one_queue(xs, *more))[1]
     with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
         import rules as RU
         RU.install_defaults()
@@ -195,7 +209,7 @@ with tempfile.TemporaryDirectory() as td:
     mm = 2 * sum(Q.own(('pad', k)) for k in hang) - 2 * own          # (a millimetre is half a via; the search's to the pad's rim, the worth's to its middle)
     for x in xs:
         for R in x.Rs:
-            R.told = (R.told[0], [t for t in R.told[1] if not isinstance(t[6], tuple)], R.told[2], *R.told[3:])
+            R.told = (R.told[0], [t for t in R.told[1] if not isinstance(t[5], tuple)], R.told[2], *R.told[3:])
     w0 = SI.worth_of(xs)[0]
     for x in xs:
         x.Bs[0].loose = ['R1.1'] if 'A1' in x.legs else []
@@ -242,9 +256,54 @@ with tempfile.TemporaryDirectory() as td:
         at = SI.LAST.lanes[k].ends[i][0].xy(int(v))
         _Rs, w2, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0})
         now = SI.LAST.way
+        Rb, wb, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0}, brief=True)
+        brief = Rb[0].settled, wb, {k_: (w[:2], w[4]) for k_, w in SI.LAST.way.items() if w is not None}, {k_: (w[:2], w[4]) for k_, w in now.items() if w is not None}
+        Rn, wn, _own = lay(prev=st, ban={(round(float(q[0]), 4), round(float(q[1]), 4)): 0 for s_ in SI.LAST.sides for q in map(s_.xy, range(s_.n))}, brief=True)
+        none = Rn[0].settled, wn
+    if LG.may_fork(True):
+        with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+            alone = {}
+            for s_ in range(LG.STARTS_AT_ONCE):
+                Rs, w_, _own = lay(start=s_)
+                alone[s_] = list(w_), repr([sorted(R.routes.items()) for R in Rs])
+            forks = LG.Forks(td)
+            try:
+                Rs, w_, _own = lay(forks=forks)
+                if forks.mine is not None:
+                    print(repr([sorted(R.routes.items()) for R in Rs]))
+                    sys.stdout = sys.__stdout__
+                    print(f'start {forks.mine} by a copy', flush=True)
+                    forks.done(w_, tuple(FL.state(R) for R in Rs))
+            except BaseException:
+                if forks.mine is not None:
+                    os._exit(1)
+                raise
+        best = min(alone, key=lambda s_: (tuple(alone[s_][0]), s_))
+        check('11. each start searched by a copy of the process that read the board is worth what it is where it reads the board itself, and more than one was',
+              forks.seen == {s_: v_[0] for s_, v_ in alone.items()} and len(alone) == 4, (forks.seen, alone))
+        check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
+        check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
+              {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
+        for every in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()) as told:
+                bad, said_ = LG.Forks(td), None
+                try:
+                    if bad.go() is not None:
+                        print('no room left', file=sys.__stdout__, flush=True)
+                        os._exit(3 if every or bad.mine == 2 else 0)
+                except SystemExit as err:
+                    said_ = str(err)
+            lines = [ln for ln in told.getvalue().splitlines() if ln.startswith('group ends: START 2 ')]
+            if every:
+                check('11. ...every one of them, and there are no ends: the group ends so', said_ is not None and 'every start ended by an error' in said_ and not bad.seen, (said_, bad.seen))
+                continue
+            check('11. ...one that ends by an error is named, with what it said last and its console, and the best of the others is taken', said_ is None and sorted(bad.seen) == [0, 1, 3]
+                  and bad.chosen == min((0, 1, 3), key=lambda s_: (tuple(alone[s_][0]), s_)) and len(lines) == 1 and all(t_ in lines[0] for t_ in ('(3)', 'no room left', '2.log')), (said_, bad.seen, lines))
     text = out.getvalue()
     check('9. nothing changed: every way as it was, and nobody asked again', same[0] == set(was) and w1[:3] == w0[:3] and 'went on from the field before: 0 of' in text, (same, w0, w1, [ln for ln in text.splitlines() if 'went on' in ln]))
     moved = {q for q, w in now.items() if w is None or was[q] is None or (w[1], w[4], w[2]) != (was[q][1], was[q][4], was[q][2])}
+    check('9. ...briefly alike', brief[0] and list(brief[1]) == list(w2) and brief[2] == brief[3], (brief[:2], w2))
+    check('9. ...no via anywhere: not settled in so many, and nothing handed back', none == (False, None), none)
     check('9. a lane\'s via ruled out: that lane laid again by another place, all still laid, few others moved', w2[0] == 0 and k in moved and now[k][2][i][1] != v and len(moved) <= len(was) // 2, (w2, k, moved))
 
 with tempfile.TemporaryDirectory() as td:
@@ -276,6 +335,7 @@ with tempfile.TemporaryDirectory() as td:
     check('8. ...the two of a pair drawn as near as its class asks on the way over, not as the pins stand', 0.35 - 1e-3 <= min(near) < 0.37 and sorted(near)[len(near) // 3] < 0.38, (min(near), sorted(near)[::12]))
     mine = [r for r in rows if set(ACROSS) & {r.get('net1'), r.get('net2')}]
     check('8. ...with nothing of another net nearer than the clearance', not mine, mine[:3])
+    check('10. every track of the field runs in one of the eight directions', *straight(fld))
 with tempfile.TemporaryDirectory() as td:
     said, plans, grp, caps, inp = group(td, board(BUS, ACROSS))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -283,6 +343,7 @@ with tempfile.TemporaryDirectory() as td:
     pins = {f'{q.component_ref}.{q.pad_number}': any(s.net_id == q.net_id and abs(s.start_x - q.global_x) < 0.5 and abs(s.start_y - q.global_y) < 0.5 for s in fld.segments)
             for n in fld.nets.values() if n.name in ACROSS for q in n.pads}
     check('8. ...their pins, no lanes\' now, let out by ways of their own, and those drawn', len(pins) == 6 and all(pins.values()), pins)
+    check('10. ...of this one too', *straight(fld))
     check('8. ...and with the array between them no lanes of the search\'s', 'between two of the parts' not in said and all(set(p['ends']) <= set(BUS) for p in plans.values()), said[-300:])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
