@@ -5,9 +5,9 @@ When a rip-up victim's re-route fails, its escape stub is restored and
 reroute_loop). Nothing removes the entry when a later pass re-routes the net,
 so `_unfinished_net_ids` kept counting it as unfinished and
 run_post_route_cleanup took it out of scope: no cycle prune, no dangle trim and
-no octolinear smoothing for that net (topside board: /SCL_H and /PHY_MDC shipped
-122- and 28-segment grid staircases; smoothing the finished board takes them to
-24 and 12).
+no octolinear smoothing for that net (measured: two nets shipped 122- and
+28-segment grid staircases; smoothing the finished board takes them to 24 and
+12).
 
 Given the board, a 'stub' net counts as finished only when its result has no
 failed pads AND its own track/via/pad copper joins every pad. Routed-but-open
